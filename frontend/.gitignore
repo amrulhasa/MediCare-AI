@@ -1,0 +1,51 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Django
+staticfiles/
+media/
+*.log
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Database
+*.sqlite3
+
+# Uploaded media
+backend/media/
+
+# Logs
+*.log
+backend/notification_log.txt
+# Database
+*.sqlite3
+
+# Uploaded media
+backend/media/
+
+# Logs
+*.log
+backend/notification_log.txt
