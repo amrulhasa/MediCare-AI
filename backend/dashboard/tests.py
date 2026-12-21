@@ -516,3 +516,123 @@ class DashboardAPITests(TestCase):
             len(response.data['recent_sales']),
             5,
         )
+
+
+    # ==========================================
+    # Role-Based Dashboard Access Tests
+    # ==========================================
+
+    def create_role_user(self, role):
+        return User.objects.create_user(
+            username=f'dashboard_{role}',
+            email=f'dashboard_{role}@test.com',
+            password='TestPassword123!',
+            role=role,
+            pharmacy=self.pharmacy,
+        )
+
+    def test_cashier_dashboard_access(self):
+        cashier = self.create_role_user('cashier')
+        self.authenticate(cashier)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        summary = response.data['summary']
+
+        self.assertIn('total_medicines', summary)
+        self.assertIn('total_stock', summary)
+        self.assertIn('total_sales', summary)
+        self.assertIn('total_revenue', summary)
+        self.assertIn('total_customers', summary)
+
+        self.assertNotIn('total_suppliers', summary)
+        self.assertEqual(response.data['inventory_alerts'], {})
+
+    def test_inventory_manager_dashboard_access(self):
+        inventory_manager = self.create_role_user('inventory_manager')
+        self.authenticate(inventory_manager)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        summary = response.data['summary']
+
+        self.assertIn('total_medicines', summary)
+        self.assertIn('total_stock', summary)
+        self.assertIn('total_suppliers', summary)
+
+        self.assertNotIn('total_sales', summary)
+        self.assertNotIn('total_revenue', summary)
+        self.assertNotIn('total_customers', summary)
+
+        self.assertIn(
+            'low_stock_count',
+            response.data['inventory_alerts'],
+        )
+
+        self.assertEqual(response.data['recent_sales'], [])
+        self.assertEqual(response.data['sales_performance'], [])
+
+    def test_accountant_dashboard_access(self):
+        accountant = self.create_role_user('accountant')
+        self.authenticate(accountant)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        summary = response.data['summary']
+
+        self.assertIn('total_sales', summary)
+        self.assertIn('total_revenue', summary)
+        self.assertIn('today_sales', summary)
+        self.assertIn('today_revenue', summary)
+
+        self.assertNotIn('total_customers', summary)
+        self.assertNotIn('total_suppliers', summary)
+
+        self.assertEqual(response.data['inventory_alerts'], {})
+
+    def test_pharmacist_dashboard_access(self):
+        pharmacist = self.create_role_user('pharmacist')
+        self.authenticate(pharmacist)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        summary = response.data['summary']
+
+        self.assertIn('total_customers', summary)
+        self.assertIn('total_sales', summary)
+        self.assertIn('total_revenue', summary)
+
+        self.assertNotIn('total_suppliers', summary)
+
+        self.assertIn(
+            'low_stock_count',
+            response.data['inventory_alerts'],
+        )
+
+    def test_manager_dashboard_access(self):
+        manager = self.create_role_user('manager')
+        self.authenticate(manager)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        summary = response.data['summary']
+
+        self.assertIn('total_customers', summary)
+        self.assertIn('total_suppliers', summary)
+        self.assertIn('total_sales', summary)
+        self.assertIn('total_revenue', summary)
+
+        self.assertIn(
+            'low_stock_count',
+            response.data['inventory_alerts'],
+        )

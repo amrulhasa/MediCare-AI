@@ -10,6 +10,7 @@ import ResetPassword from "./pages/ResetPassword.jsx";
 
 import PlatformAdminDashboard from "./dashboards/PlatformAdminDashboard.jsx";
 import OwnerDashboard from "./dashboards/OwnerDashboard.jsx";
+import PharmacyDashboard from "./dashboards/PharmacyDashboard";
 
 const initialForm = {
   username: "",
@@ -298,18 +299,27 @@ function AuthPages() {
     setSuccess("");
   };
 
-  // Role-based dashboard routing
-  if (isAuthenticated) {
-    if (user?.role === "platform_admin") {
-      return <PlatformAdminDashboard />;
-    }
-
-    if (user?.role === "pharmacy_owner") {
-      return <OwnerDashboard />;
-    }
-
-    return <Dashboard user={user} logout={logout} />;
+ // Role-based dashboard routing
+if (isAuthenticated) {
+  if (user?.role === "platform_admin") {
+    return <PlatformAdminDashboard />;
   }
+
+  const operationalRoles = [
+    "pharmacy_owner",
+    "manager",
+    "pharmacist",
+    "cashier",
+    "inventory_manager",
+    "accountant",
+  ];
+
+  if (operationalRoles.includes(user?.role)) {
+    return <PharmacyDashboard />;
+  }
+
+  return <Dashboard user={user} logout={logout} />;
+}
 
   if (isOnboarding && onboardingData) {
     return (

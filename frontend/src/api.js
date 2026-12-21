@@ -59,6 +59,7 @@ function createApiError(response, data) {
   return error;
 }
 
+
 async function fetchRequest(endpoint, options, token) {
   const {
     method = "GET",
@@ -70,7 +71,9 @@ async function fetchRequest(endpoint, options, token) {
     ...headers,
   };
 
-  if (body !== undefined) {
+  const isFormData = body instanceof FormData;
+
+  if (body !== undefined && !isFormData) {
     requestHeaders["Content-Type"] = "application/json";
   }
 
@@ -81,7 +84,12 @@ async function fetchRequest(endpoint, options, token) {
   return fetch(`${API_BASE_URL}${endpoint}`, {
     method,
     headers: requestHeaders,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body:
+      body === undefined
+        ? undefined
+        : isFormData
+          ? body
+          : JSON.stringify(body),
   });
 }
 

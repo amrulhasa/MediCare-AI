@@ -6,6 +6,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied
 
 from pharmacy.permissions import ApprovedPharmacyPermission
 
@@ -23,7 +24,6 @@ class CustomerViewSet(viewsets.ModelViewSet):
         ApprovedPharmacyPermission,
         CustomerPermission,
     ]
-
     def get_queryset(self):
 
         queryset = Customer.objects.filter(
@@ -31,10 +31,25 @@ class CustomerViewSet(viewsets.ModelViewSet):
         )
 
         if self.action == 'list':
-            queryset = queryset.filter(is_active=True)
+
+            status = self.request.query_params.get('status')
+
+            if status == 'archived':
+
+                if self.request.user.role not in [
+                    'pharmacy_owner',
+                    'manager',
+                ]:
+                    raise PermissionDenied(
+                        "You do not have permission to view archived customers."
+                    )
+
+                queryset = queryset.filter(is_active=False)
+
+            else:
+                queryset = queryset.filter(is_active=True)
 
         return queryset
-
     def perform_create(self, serializer):
 
         try:

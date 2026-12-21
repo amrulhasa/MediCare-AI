@@ -286,6 +286,33 @@ class MedicineModuleTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
 
+    def test_accountant_can_view_medicines(self):
+
+        self.authenticate(self.accountant)
+
+        response = self.client.get(self.medicine_url)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_accountant_cannot_create_medicine(self):
+
+        self.authenticate(self.accountant)
+
+        response = self.client.post(
+            self.medicine_url,
+            {
+                "name": "Accountant Unauthorized Medicine",
+                "generic_name": "Generic",
+                "brand_name": "Brand",
+                "category": "Tablet",
+                "unit_price": "10.00",
+                "reorder_level": 10,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
     def test_owner_can_archive_medicine(self):
 
         self.authenticate(self.owner)
@@ -425,6 +452,36 @@ class MedicineModuleTests(TestCase):
                 batch_number="NEW-BATCH-001",
             ).exists()
         )
+
+
+    def test_accountant_can_view_batches(self):
+
+        self.authenticate(self.accountant)
+
+        response = self.client.get(self.batch_url)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_accountant_cannot_create_batch(self):
+
+        self.authenticate(self.accountant)
+
+        response = self.client.post(
+            self.batch_url,
+            {
+                "medicine": self.medicine.id,
+                "batch_number": "ACCOUNTANT-UNAUTHORIZED-001",
+                "manufacturing_date": "2026-01-01",
+                "expiry_date": "2027-01-01",
+                "quantity": 50,
+                "purchase_price": "1.00",
+                "selling_price": "1.50",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
 
     def test_zero_batch_quantity_is_allowed(self):
 

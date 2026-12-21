@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Pill,
   Package,
+  ClipboardList,
+  Truck,
   ShoppingCart,
   Wallet,
   TrendingUp,
@@ -11,9 +13,14 @@ import {
   CalendarX,
   Clock,
   RefreshCw,
-} from "lucide-react";
-
-import {
+  LayoutDashboard,
+  UsersRound,
+  Bell,
+  BrainCircuit,
+  FileText,
+  Menu,
+  X,
+} from "lucide-react";import {
   ResponsiveContainer,
   ComposedChart,
   CartesianGrid,
@@ -27,7 +34,25 @@ import {
 
 import { apiRequest } from "../api";
 import { useAuth } from "../context/useAuth";
-
+import ReactMarkdown from "react-markdown";
+import StaffManagement from "../components/StaffManagement";
+import MedicineManagement from "../components/MedicineManagement";
+import MedicineBatchManagement from "../components/MedicineBatchManagement";
+import SalesManagement from "../components/SalesManagement";
+import SupplierManagement from "../components/SupplierManagement";
+import NotificationManagement from "../components/NotificationManagement";
+import PurchaseManagement from "../components/PurchaseManagement";
+import SalesReports from "../components/SalesReports";
+import PurchaseReport from "../components/PurchaseReport";
+import StockReport from "../components/StockReport";
+import CustomerManagement from "../components/CustomerManagement";
+import PrescriptionManagement from "../components/PrescriptionManagement";
+import DemandPrediction from "../components/DemandPrediction";
+import ForecastHistory from "../components/ForecastHistory";
+import {
+  canAccessAIFeature,
+  canViewDashboardMetric,
+} from "../config/dashboardConfig";
 // ==============================
 // Stat Card
 // ==============================
@@ -263,6 +288,192 @@ function EmptyState({ icon: Icon, title, description }) {
 export default function OwnerDashboard() {
   const { user, accessToken, logout } = useAuth();
 
+  // Active sidebar module
+  const [activeModule, setActiveModule] = useState("dashboard");
+    // Sidebar Navigation
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const navigationItems = [
+    {
+      id: "dashboard",
+      label: "Dashboard",
+      icon: LayoutDashboard,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "pharmacist",
+        "cashier",
+        "inventory_manager",
+        "accountant",
+      ],
+    },
+    {
+      id: "staff",
+      label: "Staff Management",
+      icon: UsersRound,
+      roles: ["pharmacy_owner"],
+    },
+    {
+      id: "medicines",
+      label: "Medicines",
+      icon: Pill,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "pharmacist",
+        "cashier",
+        "inventory_manager",
+        "accountant",
+      ],
+    },
+
+        {
+      id: "medicine-batches",
+      label: "Medicine Batches",
+      icon: Package,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "pharmacist",
+        "cashier",
+        "inventory_manager",
+        "accountant",
+      ],
+    },
+
+        {
+      id: "notifications",
+      label: "Notifications",
+      icon: Bell,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "pharmacist",
+        "cashier",
+        "inventory_manager",
+        "accountant",
+      ],
+    },
+
+        {
+      id: "purchases",
+      label: "Purchase Management",
+      icon: ClipboardList,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "inventory_manager",
+      ],
+    },
+
+        {
+      id: "suppliers",
+      label: "Supplier Management",
+      icon: Truck,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "inventory_manager",
+      ],
+    },
+
+        {
+      id: "customers",
+      label: "Customer Management",
+      icon: Users,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "pharmacist",
+        "cashier",
+      ],
+    },
+
+    {
+  id: "prescriptions",
+  label: "Prescription Management",
+  icon: FileText,
+  roles: [
+    "pharmacy_owner",
+    "manager",
+    "pharmacist",
+  ],
+},
+
+    {
+  id: "sales",
+  label: "Sales Management",
+  icon: ShoppingCart,
+  roles: [
+    "pharmacy_owner",
+    "manager",
+    "pharmacist",
+    "cashier",
+    "accountant",
+  ],
+},
+
+    {
+      id: "reports",
+      label: "Sales Reports",
+      icon: FileText,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "pharmacist",
+        "cashier",
+        "accountant",
+      ],
+    },
+
+        {
+      id: "purchase-report",
+      label: "Purchase Report",
+      icon: FileText,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "inventory_manager",
+        "accountant",
+      ],
+    },
+
+        {
+      id: "stock-report",
+      label: "Stock Report",
+      icon: FileText,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "pharmacist",
+        "inventory_manager",
+      ],
+    },
+
+    {
+      id: "ai",
+      label: "AI & Forecasting",
+      icon: BrainCircuit,
+      roles: [
+        "pharmacy_owner",
+        "manager",
+        "inventory_manager",
+      ],
+    },
+  ];
+
+  const visibleNavigationItems = navigationItems.filter((item) =>
+    item.roles.includes(user?.role)
+  );
+    const canViewMetric = (metricName) =>
+    canViewDashboardMetric(user?.role, metricName);
+    const canManageStaff = user?.role === "pharmacy_owner";
+
+  const canUseBusinessAssistant = canAccessAIFeature(
+    user?.role,
+    "business_assistant"
+  );
+
   const [pharmacy, setPharmacy] = useState(null);
   const [dashboard, setDashboard] = useState(null);
 
@@ -271,6 +482,12 @@ export default function OwnerDashboard() {
 
   const [error, setError] = useState("");
   const [refreshError, setRefreshError] = useState("");
+
+  // AI Business Assistant
+const [chatQuestion, setChatQuestion] = useState("");
+const [chatAnswer, setChatAnswer] = useState("");
+const [chatLoading, setChatLoading] = useState(false);
+const [chatError, setChatError] = useState("");
 
   // ==============================
   // Load Dashboard Data
@@ -342,6 +559,42 @@ export default function OwnerDashboard() {
   }, [loadDashboard]);
 
   // ==============================
+  // AI Business Assistant
+  // ==============================
+
+  const handleAskAI = async (e) => {
+    e.preventDefault();
+
+    if (!chatQuestion.trim() || chatLoading) {
+      return;
+    }
+
+    setChatLoading(true);
+    setChatError("");
+    setChatAnswer("");
+
+    try {
+      const response = await apiRequest(
+        "/api/ai/business-assistant/",
+        {
+          method: "POST",
+          token: accessToken,
+          body: {
+            question: chatQuestion.trim(),
+          },
+        }
+      );
+
+      setChatAnswer(response.answer || "");
+    } catch (err) {
+      setChatError(
+        err.message || "AI Assistant is temporarily unavailable."
+      );
+    } finally {
+      setChatLoading(false);
+    }
+  };
+  // ==============================
   // Dashboard Data
   // ==============================
 
@@ -370,11 +623,23 @@ export default function OwnerDashboard() {
           </h1>
 
           <p className="text-sm text-gray-500">
-            Pharmacy Owner Dashboard
+            {user?.role === "pharmacy_owner" && "Pharmacy Owner Dashboard"}
+{user?.role === "manager" && "Pharmacy Manager Dashboard"}
+{user?.role === "pharmacist" && "Pharmacist Dashboard"}
+{user?.role === "cashier" && "Cashier Dashboard"}
+{user?.role === "inventory_manager" && "Inventory Manager Dashboard"}
+{user?.role === "accountant" && "Accountant Dashboard"}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+  <button
+    onClick={() => setSidebarOpen(!sidebarOpen)}
+    className="rounded-lg p-2 text-gray-600 hover:bg-gray-100 lg:hidden"
+    aria-label="Toggle navigation"
+  >
+    {sidebarOpen ? <X size={22} /> : <Menu size={22} />}
+  </button>
           <span className="text-sm text-gray-600">
             {user?.username || "Owner"}
           </span>
@@ -405,10 +670,54 @@ export default function OwnerDashboard() {
         </div>
       </header>
 
-      {/* Main Content */}
+     {/* Main Layout: Sidebar + Content */}
 
-      <main className="mx-auto max-w-7xl space-y-8 p-4 sm:p-6">
+<div className="flex min-h-screen">
 
+  {/* Sidebar */}
+
+  <aside
+    className={`${
+      sidebarOpen ? "block" : "hidden"
+    } w-64 shrink-0 border-r border-gray-200 bg-white p-4 lg:block`}
+  >
+    <div className="mb-6">
+      <h2 className="text-lg font-bold text-gray-800">
+        MediCare AI
+      </h2>
+      <p className="text-xs text-gray-500">
+        Pharmacy Management
+      </p>
+    </div>
+
+    <nav className="space-y-2">
+      {visibleNavigationItems.map((item) => {
+        const Icon = item.icon;
+
+        return (
+          <button
+            key={item.id}
+            onClick={() => {
+              setActiveModule(item.id);
+              setSidebarOpen(false);
+            }}
+            className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-left text-sm font-medium transition ${
+              activeModule === item.id
+                ? "bg-emerald-100 text-emerald-700"
+                : "text-gray-600 hover:bg-gray-100"
+            }`}
+          >
+            <Icon size={18} />
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  </aside>
+
+  {/* Main Content */}
+
+  <main className="min-w-0 flex-1 space-y-8 p-4 sm:p-6">
         {/* Page Heading */}
 
         <div>
@@ -450,8 +759,10 @@ export default function OwnerDashboard() {
 
         {/* Dashboard Content */}
 
-        {dashboard && (
-          <>
+       {dashboard && (
+  <>
+    {activeModule === "dashboard" && (
+      <>
 
             {/* Refresh Error */}
 
@@ -568,34 +879,40 @@ export default function OwnerDashboard() {
 
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
 
-                <StatCard
-                  title="Total Medicines"
-                  value={summary.total_medicines ?? 0}
-                  icon={Pill}
-                  color="blue"
-                />
+              {canViewMetric("total_medicines") && (
+  <StatCard
+    title="Total Medicines"
+    value={summary.total_medicines ?? 0}
+    icon={Pill}
+    color="blue"
+  />
+)}
 
-                <StatCard
-                  title="Total Stock"
-                  value={summary.total_stock ?? 0}
-                  description="Available non-expired stock"
-                  icon={Package}
-                  color="green"
-                />
-
-                <StatCard
-                  title="Total Sales"
-                  value={summary.total_sales ?? 0}
-                  icon={ShoppingCart}
-                  color="purple"
-                />
-
-                <StatCard
-                  title="Total Revenue"
-                  value={formatCurrency(summary.total_revenue)}
-                  icon={Wallet}
-                  color="orange"
-                />
+               {canViewMetric("total_stock") && (
+  <StatCard
+    title="Total Stock"
+    value={summary.total_stock ?? 0}
+    description="Available non-expired stock"
+    icon={Package}
+    color="green"
+  />
+)}
+{canViewMetric("total_sales") && (
+  <StatCard
+    title="Total Sales"
+    value={summary.total_sales ?? 0}
+    icon={ShoppingCart}
+    color="purple"
+  />
+)}
+                {canViewMetric("total_revenue") && (
+  <StatCard
+    title="Total Revenue"
+    value={formatCurrency(summary.total_revenue)}
+    icon={Wallet}
+    color="orange"
+  />
+)}
 
               </div>
             </section>
@@ -609,39 +926,55 @@ export default function OwnerDashboard() {
 
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
 
-                <StatCard
-                  title="Stock Value"
-                  value={formatCurrency(summary.total_stock_value)}
-                  icon={TrendingUp}
-                  color="blue"
-                />
+              {canViewMetric("total_stock_value") && (
+  <StatCard
+    title="Stock Value"
+    value={formatCurrency(summary.total_stock_value)}
+    icon={TrendingUp}
+    color="blue"
+  />
+)}
 
-                <StatCard
-                  title="Today's Sales"
-                  value={summary.today_sales ?? 0}
-                  icon={ShoppingCart}
-                  color="purple"
-                />
+                {canViewMetric("today_sales") && (
+  <StatCard
+    title="Today's Sales"
+    value={summary.today_sales ?? 0}
+    icon={ShoppingCart}
+    color="purple"
+  />
+)}
 
-                <StatCard
-                  title="Today's Revenue"
-                  value={formatCurrency(summary.today_revenue)}
-                  icon={Wallet}
-                  color="orange"
-                />
+              {canViewMetric("today_revenue") && (
+  <StatCard
+    title="Today's Revenue"
+    value={formatCurrency(summary.today_revenue)}
+    icon={Wallet}
+    color="orange"
+  />
+)}
+                {canViewMetric("total_customers") && (
+  <StatCard
+    title="Total Customers"
+    value={summary.total_customers ?? 0}
+    icon={Users}
+    color="green"
+  />
+)}
 
-                <StatCard
-                  title="Total Customers"
-                  value={summary.total_customers ?? 0}
-                  description={`${summary.total_suppliers ?? 0} total suppliers`}
-                  icon={Users}
-                  color="green"
-                />
+{canViewMetric("total_suppliers") && (
+  <StatCard
+    title="Total Suppliers"
+    value={summary.total_suppliers ?? 0}
+    icon={Users}
+    color="blue"
+  />
+)}
 
               </div>
             </section>
 
             {/* Sales & Revenue Performance */}
+            {canViewMetric("sales_performance") && (
 
             <section className="rounded-xl border border-gray-100 bg-white p-5 shadow-sm sm:p-6">
 
@@ -758,8 +1091,10 @@ export default function OwnerDashboard() {
               )}
 
             </section>
+            )}
 
             {/* Inventory Alerts */}
+            {canViewMetric("inventory_alerts") && (
 
             <section>
               <h3 className="mb-4 text-lg font-semibold text-gray-800">
@@ -791,8 +1126,10 @@ export default function OwnerDashboard() {
 
               </div>
             </section>
+            )}
 
             {/* Recent Sales */}
+            {canViewMetric("recent_sales") && (
 
             <section className="overflow-hidden rounded-xl bg-white shadow-sm">
 
@@ -886,6 +1223,152 @@ export default function OwnerDashboard() {
               )}
 
             </section>
+            )}
+
+
+      </>
+    )}
+
+        {activeModule === "medicines" && (
+      <MedicineManagement />
+    )}
+
+    {activeModule === "medicine-batches" && (
+  <MedicineBatchManagement />
+)}
+
+{activeModule === "sales" && (
+  <SalesManagement />
+)}
+
+{activeModule === "purchases" && (
+  <PurchaseManagement />
+)}
+
+{activeModule === "suppliers" && (
+  <SupplierManagement />
+)}
+
+{activeModule === "customers" && (
+  <CustomerManagement />
+)}
+
+{activeModule === "prescriptions" && (
+  <PrescriptionManagement />
+)}
+
+{activeModule === "notifications" && (
+  <NotificationManagement />
+)}
+
+{activeModule === "reports" && (
+  <SalesReports />
+)}
+
+
+{activeModule === "stock-report" && (
+  <StockReport />
+)}
+
+{activeModule === "purchase-report" && (
+  <PurchaseReport />
+)}
+
+{activeModule === "staff" && canManageStaff && (
+  <StaffManagement />
+)}
+
+{activeModule === "ai" && (
+  <div className="space-y-6">
+
+    {/* Medicine Demand Prediction */}
+    <DemandPrediction />
+
+    {/* Forecast History */}
+    <ForecastHistory />
+
+    {/* AI Business Assistant - Owner and Manager only */}
+    {canUseBusinessAssistant && (
+      <section className="overflow-hidden rounded-xl bg-white shadow-sm">
+
+        <div className="border-b border-gray-200 p-5">
+          <div className="flex items-center gap-3">
+            <div className="rounded-xl bg-emerald-50 p-3">
+              <TrendingUp size={24} className="text-emerald-600" />
+            </div>
+
+            <div>
+              <h3 className="text-lg font-semibold text-gray-800">
+                AI Business Assistant
+              </h3>
+
+              <p className="mt-1 text-sm text-gray-500">
+                Ask questions about your pharmacy sales, revenue and inventory.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-5 p-5">
+          <form onSubmit={handleAskAI} className="space-y-3">
+            <textarea
+              value={chatQuestion}
+              onChange={(e) => setChatQuestion(e.target.value)}
+              placeholder="Example: Analyze my pharmacy's current business performance..."
+              rows={3}
+              maxLength={2000}
+              disabled={chatLoading}
+              className="w-full rounded-lg border border-gray-300 p-3 text-sm text-gray-700 outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 disabled:bg-gray-50"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-gray-400">
+                Maximum 2000 characters
+              </p>
+
+              <button
+                type="submit"
+                disabled={!chatQuestion.trim() || chatLoading}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {chatLoading ? (
+                  <>
+                    <RefreshCw size={16} className="animate-spin" />
+                    Analyzing...
+                  </>
+                ) : (
+                  "Ask AI Assistant"
+                )}
+              </button>
+            </div>
+          </form>
+
+          {chatError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+              {chatError}
+            </div>
+          )}
+
+          {chatAnswer && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-5">
+              <h4 className="mb-3 font-semibold text-emerald-800">
+                AI Analysis
+              </h4>
+
+              <div className="prose prose-sm max-w-none text-gray-700">
+                <ReactMarkdown>
+                  {chatAnswer.replace(/\\([*_`])/g, "$1")}
+                </ReactMarkdown>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+    )}
+
+  </div>
+)}
+
 
             {/* Last Updated / Refresh Information */}
 
@@ -904,7 +1387,9 @@ export default function OwnerDashboard() {
           </>
         )}
 
-      </main>
+            </main>
+
+    </div>
     </div>
   );
 }

@@ -3,6 +3,7 @@ from django.urls import path
 
 from .views import (
     MonthlySalesReportView,
+    DailySalesReportView,
     StockReportView,
     PurchaseReportView,
     ProfitReportView,
@@ -41,5 +42,11 @@ urlpatterns = [
         'sales-trend-report/',
         SalesTrendReportView.as_view(),
         name='sales-trend-report'
+    ),
+
+        path(
+        'daily-sales-report/',
+        DailySalesReportView.as_view(),
+        name='daily-sales-report'
     ),
 ]

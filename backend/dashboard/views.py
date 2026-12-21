@@ -16,6 +16,47 @@ from customers.models import Customer
 from suppliers.models import Supplier
 from sales.models import Sale
 
+# ==========================================
+# Dashboard Role Access Configuration
+# ==========================================
+
+OPERATIONAL_ROLES = {
+    "pharmacy_owner",
+    "manager",
+    "pharmacist",
+    "cashier",
+    "inventory_manager",
+    "accountant",
+}
+
+SALES_ROLES = {
+    "pharmacy_owner",
+    "manager",
+    "pharmacist",
+    "cashier",
+    "accountant",
+}
+
+CUSTOMER_ROLES = {
+    "pharmacy_owner",
+    "manager",
+    "pharmacist",
+    "cashier",
+}
+
+SUPPLIER_ROLES = {
+    "pharmacy_owner",
+    "manager",
+    "inventory_manager",
+}
+
+INVENTORY_ALERT_ROLES = {
+    "pharmacy_owner",
+    "manager",
+    "pharmacist",
+    "inventory_manager",
+}
+
 
 class DashboardView(APIView):
 
@@ -197,33 +238,62 @@ class DashboardView(APIView):
                 'payment_method': sale.payment_method,
                 'created_at': sale.created_at,
             })
-
         # ==========================================
-        # 8. Dashboard Response
+        # 8. Role-Based Dashboard Response
         # ==========================================
 
-        return Response({
+        role = request.user.role
 
-            'summary': {
-                'total_medicines': total_medicines,
-                'total_stock': total_stock,
-                'total_stock_value': total_stock_value,
-                'total_customers': total_customers,
-                'total_suppliers': total_suppliers,
+        # Base summary: available to all operational roles
+        summary = {
+            'total_medicines': total_medicines,
+            'total_stock': total_stock,
+            'total_stock_value': total_stock_value,
+        }
+
+        # Customer information
+        if role in CUSTOMER_ROLES:
+            summary['total_customers'] = total_customers
+
+        # Supplier information
+        if role in SUPPLIER_ROLES:
+            summary['total_suppliers'] = total_suppliers
+
+        # Sales information
+        if role in SALES_ROLES:
+            summary.update({
                 'total_sales': total_sales,
                 'total_revenue': total_revenue,
                 'today_sales': today_sales.count(),
                 'today_revenue': today_revenue,
-            },
+            })
 
-            'inventory_alerts': {
+        # Inventory alerts
+        inventory_alerts = {}
+
+        if role in INVENTORY_ALERT_ROLES:
+            inventory_alerts = {
                 'low_stock_count': low_stock_count,
                 'expired_batches_count': expired_count,
                 'expiring_soon_batches_count': expiring_soon_count,
-            },
+            }
 
-            'sales_performance': last_7_days_data,
+        # Sales analytics
+        response_sales_performance = (
+            last_7_days_data
+            if role in SALES_ROLES
+            else []
+        )
 
-            'recent_sales': recent_sales_data,
+        response_recent_sales = (
+            recent_sales_data
+            if role in SALES_ROLES
+            else []
+        )
 
+        return Response({
+            'summary': summary,
+            'inventory_alerts': inventory_alerts,
+            'sales_performance': response_sales_performance,
+            'recent_sales': response_recent_sales,
         })

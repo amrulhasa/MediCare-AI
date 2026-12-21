@@ -63,7 +63,13 @@ export default function PlatformAdminDashboard() {
         token: accessToken,
       });
 
-      setSuccess(`Pharmacy ${actionLabel.toLowerCase()}d successfully.`);
+     const successMessages = {
+  approve: "Pharmacy approved successfully.",
+  reject: "Pharmacy rejected successfully.",
+  suspend: "Pharmacy suspended successfully.",
+};
+
+setSuccess(successMessages[action]);
       await loadPharmacies();
     } catch (err) {
       setError(err.message || `Failed to ${action} pharmacy.`);

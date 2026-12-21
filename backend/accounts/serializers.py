@@ -138,13 +138,9 @@ class OwnerRegistrationSerializer(serializers.Serializer):
 
 class StaffCreationSerializer(serializers.ModelSerializer):
 
-    password = serializers.CharField(
-        write_only=True,
-        min_length=8
-    )
-
-    confirm_password = serializers.CharField(
-        write_only=True
+    email = serializers.EmailField(
+        required=True,
+        allow_blank=False,
     )
 
     role = serializers.ChoiceField(
@@ -165,8 +161,6 @@ class StaffCreationSerializer(serializers.ModelSerializer):
             'id',
             'username',
             'email',
-            'password',
-            'confirm_password',
             'first_name',
             'last_name',
             'phone',
@@ -193,38 +187,7 @@ class StaffCreationSerializer(serializers.ModelSerializer):
 
         return value
 
-    def validate(self, attrs):
-
-        if attrs['password'] != attrs['confirm_password']:
-            raise serializers.ValidationError({
-                'confirm_password': "Passwords do not match."
-            })
-
-        candidate_user = User(
-            username=attrs['username'],
-            email=attrs.get('email', ''),
-            first_name=attrs.get('first_name', ''),
-            last_name=attrs.get('last_name', ''),
-        )
-
-        try:
-            validate_password(
-                attrs['password'],
-                user=candidate_user
-            )
-
-        except DjangoValidationError as error:
-            raise serializers.ValidationError({
-                'password': error.messages
-            })
-
-        return attrs
-
     def create(self, validated_data):
-
-        validated_data.pop('confirm_password')
-
-        password = validated_data.pop('password')
 
         staff = User(
             **validated_data,
@@ -235,7 +198,52 @@ class StaffCreationSerializer(serializers.ModelSerializer):
             is_email_verified=False,
         )
 
-        staff.set_password(password)
+        staff.set_unusable_password()
         staff.save()
 
         return staff
+
+
+# ---------------------------------
+# STAFF MANAGEMENT SERIALIZER
+# ---------------------------------
+
+class StaffManagementSerializer(serializers.ModelSerializer):
+
+    role = serializers.ChoiceField(
+        choices=[
+            ('manager', 'Manager'),
+            ('pharmacist', 'Pharmacist'),
+            ('cashier', 'Cashier'),
+            ('inventory_manager', 'Inventory Manager'),
+            ('accountant', 'Accountant'),
+        ],
+        required=False,
+    )
+
+    class Meta:
+        model = User
+
+        fields = [
+            'id',
+            'username',
+            'email',
+            'first_name',
+            'last_name',
+            'phone',
+            'role',
+            'is_active',
+            'is_email_verified',
+            'date_joined',
+            'last_login',
+        ]
+
+        read_only_fields = [
+            'id',
+            'username',
+            'email',
+            'is_active',
+            'is_email_verified',
+            'date_joined',
+            'last_login',
+        ]

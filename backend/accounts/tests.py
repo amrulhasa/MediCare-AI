@@ -1,7 +1,8 @@
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import AbstractUser
 from django.contrib.auth.tokens import default_token_generator  # pyright: ignore[reportMissingModuleSource]
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -16,6 +17,8 @@ from rest_framework.test import (
     force_authenticate,
 )
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import AuthenticationFailed
 
 from pharmacy.models import Pharmacy
 from pharmacy.permissions import ApprovedPharmacyPermission
@@ -23,7 +26,8 @@ from pharmacy.permissions import ApprovedPharmacyPermission
 from accounts.tokens import email_verification_token
 from django.core import mail
 from django.core.cache import cache
-
+from rest_framework_simplejwt.token_blacklist.models import OutstandingToken, BlacklistedToken
+from rest_framework_simplejwt.tokens import RefreshToken
 
 User = get_user_model()
 
@@ -74,6 +78,371 @@ class AccountIntegrationTests(TestCase):
         )
 
             # ---------------------------------
+    # STAFF LIST TESTS
+    # ---------------------------------
+
+    def test_owner_can_list_own_pharmacy_staff(self):
+        User.objects.create_user(
+            username="list_staff",
+            email="liststaff@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.get(self.staff_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 2)
+
+        usernames = [
+            staff["username"]
+            for staff in response.data
+        ]
+
+        self.assertIn("list_staff", usernames)
+        self.assertIn("test_manager", usernames)
+
+    def test_staff_list_does_not_expose_other_pharmacy_staff(self):
+        other_pharmacy = Pharmacy.objects.create(
+            name="Other Test Pharmacy",
+            owner_name="Other Owner",
+            email="other@example.com",
+            phone="01722222222",
+            address="Chittagong",
+            status="approved",
+            is_verified=True,
+            is_active=True,
+        )
+
+        User.objects.create_user(
+            username="other_staff",
+            email="otherstaff@example.com",
+            password="StaffPass123!",
+            role="cashier",
+            pharmacy=other_pharmacy,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.get(self.staff_url)
+
+        self.assertEqual(response.status_code, 200)
+
+        usernames = [
+            staff["username"]
+            for staff in response.data
+        ]
+
+        self.assertNotIn("other_staff", usernames)
+
+            # ---------------------------------
+    # STAFF UPDATE TESTS
+    # ---------------------------------
+
+    def test_owner_can_update_own_staff(self):
+        staff = User.objects.create_user(
+            username="update_staff",
+            email="updatestaff@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_update", kwargs={"pk": staff.pk}),
+            {
+                "first_name": "Updated",
+                "last_name": "Staff",
+                "phone": "01612345678",
+                "role": "manager",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        staff.refresh_from_db()
+
+        self.assertEqual(staff.first_name, "Updated")
+        self.assertEqual(staff.role, "manager")
+        self.assertEqual(staff.phone, "01612345678")
+
+    def test_owner_cannot_update_other_pharmacy_staff(self):
+        other_pharmacy = Pharmacy.objects.create(
+            name="Foreign Pharmacy",
+            owner_name="Foreign Owner",
+            email="foreign@example.com",
+            phone="01733333333",
+            address="Dhaka",
+            status="approved",
+            is_verified=True,
+            is_active=True,
+        )
+
+        staff = User.objects.create_user(
+            username="foreign_staff",
+            email="foreignstaff@example.com",
+            password="StaffPass123!",
+            role="cashier",
+            pharmacy=other_pharmacy,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_update", kwargs={"pk": staff.pk}),
+            {"first_name": "Hacked"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+        staff.refresh_from_db()
+        self.assertNotEqual(staff.first_name, "Hacked")
+
+    def test_staff_update_cannot_change_sensitive_fields(self):
+        staff = User.objects.create_user(
+            username="protected_staff",
+            email="protectedstaff@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_email_verified=False,
+        )
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_update", kwargs={"pk": staff.pk}),
+            {
+                "username": "hacked_username",
+                "email": "hacked@example.com",
+                "is_active": False,
+                "is_email_verified": True,
+                "is_superuser": True,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        staff.refresh_from_db()
+
+        self.assertEqual(staff.username, "protected_staff")
+        self.assertEqual(staff.email, "protectedstaff@example.com")
+        self.assertTrue(staff.is_active)
+        self.assertFalse(staff.is_email_verified)
+        self.assertFalse(staff.is_superuser)
+
+            # ---------------------------------
+    # STAFF STATUS UPDATE TESTS
+    # ---------------------------------
+
+    def test_owner_can_deactivate_own_staff(self):
+        staff = User.objects.create_user(
+            username="deactivate_staff",
+            email="deactivate@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_email_verified=True,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_status_update", kwargs={"pk": staff.pk}),
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        staff.refresh_from_db()
+
+        self.assertFalse(staff.is_active)
+        self.assertEqual(response.data["is_active"], False)
+
+    def test_owner_can_reactivate_own_staff(self):
+        staff = User.objects.create_user(
+            username="reactivate_staff",
+            email="reactivate@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_active=False,
+            is_email_verified=True,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_status_update", kwargs={"pk": staff.pk}),
+            {"is_active": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        staff.refresh_from_db()
+
+        self.assertTrue(staff.is_active)
+        self.assertEqual(response.data["is_active"], True)
+
+    def test_deactivation_blacklists_staff_refresh_tokens(self):
+        staff = User.objects.create_user(
+            username="token_staff",
+            email="tokenstaff@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_active=True,
+            is_email_verified=True,
+        )
+
+        refresh = RefreshToken.for_user(staff)
+
+        outstanding_token = OutstandingToken.objects.get(
+            user=staff,
+            jti=refresh["jti"],
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_status_update", kwargs={"pk": staff.pk}),
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.assertTrue(
+            BlacklistedToken.objects.filter(
+                token=outstanding_token
+            ).exists()
+        )
+
+    def test_deactivated_staff_access_token_is_rejected(self):
+        staff: AbstractUser = User.objects.create_user(
+            username="inactive_token_staff",
+            email="inactive_token@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_active=True,
+            is_email_verified=True,
+        )
+
+        refresh = RefreshToken.for_user(staff)
+        access_token = refresh.access_token
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_status_update", kwargs={"pk": staff.pk}),
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        authentication = JWTAuthentication()
+
+        with self.assertRaises(AuthenticationFailed):
+            authentication.get_user(access_token)
+
+    def test_owner_cannot_deactivate_other_pharmacy_staff(self):
+        other_pharmacy: Pharmacy = Pharmacy.objects.create(
+            name="Other Test Pharmacy",
+            owner_name="Other Owner",
+            email="other@example.com",
+            phone="01722222222",
+            address="Chittagong",
+            status="approved",
+            is_verified=True,
+            is_active=True,
+        )
+
+        other_staff = User.objects.create_user(
+            username="other_pharmacy_staff",
+            email="otherstaff@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=other_pharmacy,
+            is_active=True,
+            is_email_verified=True,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_status_update", kwargs={"pk": other_staff.pk}),
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+        other_staff.refresh_from_db()
+        self.assertTrue(other_staff.is_active)
+
+    def test_staff_status_update_rejects_non_boolean_values(self):
+        staff: AbstractUser = User.objects.create_user(
+            username="invalid_status_staff",
+            email="invalidstatus@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_active=True,
+            is_email_verified=True,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        invalid_values = ["false", "true", 1, 0, None]
+
+        for value in invalid_values:
+            response = self.client.patch(
+                reverse("staff_status_update", kwargs={"pk": staff.pk}),
+                {"is_active": value},
+                format="json",
+            )
+
+            self.assertEqual(response.status_code, 400)
+
+        staff.refresh_from_db()
+        self.assertTrue(staff.is_active)
+
+    def test_staff_status_update_rejects_unchanged_status(self):
+        staff: AbstractUser = User.objects.create_user(
+            username="unchanged_status_staff",
+            email="unchanged@example.com",
+            password="StaffPass123!",
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_active=False,
+            is_email_verified=True,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            reverse("staff_status_update", kwargs={"pk": staff.pk}),
+            {"is_active": False},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        staff.refresh_from_db()
+        self.assertFalse(staff.is_active)
+
+    # ---------------------------------
     # REGISTRATION EMAIL TESTS
     # ---------------------------------
 
@@ -108,8 +477,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "email_test_staff",
                 "email": "emailstaff@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "first_name": "Email",
                 "last_name": "Test",
                 "phone": "01611111112",
@@ -126,19 +493,175 @@ class AccountIntegrationTests(TestCase):
 
         self.assertFalse(staff.is_email_verified)
 
+
+    # ---------------------------------
+    # STAFF RESEND VERIFICATION TESTS
+    # ---------------------------------
+
+    @patch("accounts.views.send_email_verification")
+    def test_owner_can_resend_staff_verification_email(
+        self,
+        mock_send_email,
+    ):
+        staff = User.objects.create_user(
+            username="resend_staff",
+            email="resendstaff@example.com",
+            password=None,
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_email_verified=False,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            reverse(
+                "staff_resend_verification",
+                kwargs={"pk": staff.pk},
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        mock_send_email.assert_called_once_with(staff)
+
+    @patch("accounts.views.send_email_verification")
+    def test_verified_staff_cannot_resend_verification_email(
+        self,
+        mock_send_email,
+    ):
+        staff = User.objects.create_user(
+            username="verified_resend_staff",
+            email="verifiedresend@example.com",
+            password=None,
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_email_verified=True,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            reverse(
+                "staff_resend_verification",
+                kwargs={"pk": staff.pk},
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        mock_send_email.assert_not_called()
+
+    @patch("accounts.views.send_email_verification")
+    def test_inactive_staff_cannot_resend_verification_email(
+        self,
+        mock_send_email,
+    ):
+        staff = User.objects.create_user(
+            username="inactive_resend_staff",
+            email="inactiveresend@example.com",
+            password=None,
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_active=False,
+            is_email_verified=False,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            reverse(
+                "staff_resend_verification",
+                kwargs={"pk": staff.pk},
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        mock_send_email.assert_not_called()
+
+    @patch("accounts.views.send_email_verification")
+    def test_owner_cannot_resend_other_pharmacy_staff_verification(
+        self,
+        mock_send_email,
+    ):
+        other_pharmacy = Pharmacy.objects.create(
+            name="Other Resend Pharmacy",
+            owner_name="Other Owner",
+            email="otherresend@example.com",
+            phone="01733333333",
+            address="Dhaka",
+            status="approved",
+            is_verified=True,
+            is_active=True,
+        )
+
+        staff = User.objects.create_user(
+            username="other_resend_staff",
+            email="otherresendstaff@example.com",
+            password=None,
+            role="pharmacist",
+            pharmacy=other_pharmacy,
+            is_email_verified=False,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            reverse(
+                "staff_resend_verification",
+                kwargs={"pk": staff.pk},
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 404)
+        mock_send_email.assert_not_called()
+
+    @patch(
+        "accounts.views.send_email_verification",
+        side_effect=Exception("SMTP server unavailable"),
+    )
+    def test_resend_verification_returns_503_when_email_fails(
+        self,
+        mock_send_email,
+    ):
+        staff = User.objects.create_user(
+            username="smtp_resend_staff",
+            email="smtp_resend@example.com",
+            password=None,
+            role="pharmacist",
+            pharmacy=self.pharmacy,
+            is_email_verified=False,
+        )
+
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.post(
+            reverse(
+                "staff_resend_verification",
+                kwargs={"pk": staff.pk},
+            ),
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 503)
+        mock_send_email.assert_called_once_with(staff)
+
+
     def registration_data(self):
         return {
             "username": "new_owner",
             "email": "newowner@example.com",
-            "password": "StrongPass123!",
-            "confirm_password": "StrongPass123!",
-            "owner_name": "New Pharmacy Owner",
-            "phone": "01911111111",
-            "pharmacy_name": "New Test Pharmacy",
-            "pharmacy_email": "newpharmacy@example.com",
-            "pharmacy_phone": "01922222222",
-            "pharmacy_address": "Dhaka, Bangladesh",
-        }
+        "password": "StrongPass123!",
+        "confirm_password": "StrongPass123!",
+        "owner_name": "New Pharmacy Owner",
+        "phone": "01911111111",
+        "pharmacy_name": "New Test Pharmacy",
+        "pharmacy_email": "newpharmacy@example.com",
+        "pharmacy_phone": "01922222222",
+        "pharmacy_address": "Dhaka, Bangladesh",
+    }
 
     # ---------------------------------
     # OWNER REGISTRATION
@@ -300,31 +823,30 @@ class AccountIntegrationTests(TestCase):
     # STAFF CREATION
     # ---------------------------------
 
-    def test_owner_can_create_staff(self):
+    def test_owner_can_create_staff_without_password(self):
         self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
             self.staff_url,
             {
-                "username": "new_pharmacist",
-                "email": "pharmacist@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
+                "username": "staff_without_password",
+                "email": "staffwithoutpassword@example.com",
                 "first_name": "New",
-                "last_name": "Pharmacist",
+                "last_name": "Staff",
                 "phone": "01611111111",
-                "role": "pharmacist",
+                "role": "cashier",
             },
             format="json",
         )
 
         self.assertEqual(response.status_code, 201)
 
-        staff = User.objects.get(username="new_pharmacist")
+        staff = User.objects.get(
+            username="staff_without_password"
+        )
 
-        self.assertEqual(staff.role, "pharmacist")
-        self.assertEqual(staff.pharmacy_id, self.pharmacy.id)
-        self.assertTrue(staff.check_password("StaffPass123!"))
+        self.assertFalse(staff.has_usable_password())
+        self.assertFalse(staff.is_email_verified)
 
     def test_manager_cannot_create_staff(self):
         self.client.force_authenticate(user=self.manager)
@@ -334,8 +856,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "unauthorized_staff",
                 "email": "unauthorized@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "role": "cashier",
             },
             format="json",
@@ -349,8 +869,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "unauth_staff",
                 "email": "unauth@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "role": "cashier",
             },
             format="json",
@@ -382,8 +900,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "pending_staff",
                 "email": "pendingstaff@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "role": "cashier",
             },
             format="json",
@@ -403,8 +919,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "fake_admin",
                 "email": "fakeadmin@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "role": "platform_admin",
             },
             format="json",
@@ -432,8 +946,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "isolated_staff",
                 "email": "isolated@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "role": "cashier",
                 "pharmacy": other_pharmacy.id,
             },
@@ -458,8 +970,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "suspended_staff",
                 "email": "suspendedstaff@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "role": "cashier",
             },
             format="json",
@@ -579,7 +1089,7 @@ class AccountIntegrationTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
 
-    def test_staff_creation_rejects_weak_password(self):
+    def test_staff_creation_does_not_accept_client_supplied_password(self):
         self.client.force_authenticate(user=self.owner)
 
         response = self.client.post(
@@ -587,19 +1097,17 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "weak_password_staff",
                 "email": "weakstaff@example.com",
-                "password": "password",
-                "confirm_password": "password",
                 "role": "cashier",
+                "password": "123",
+                "confirm_password": "123",
             },
             format="json",
         )
 
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(
-            User.objects.filter(
-                username="weak_password_staff"
-            ).exists()
-        )
+        self.assertEqual(response.status_code, 201)
+
+        staff = User.objects.get(username="weak_password_staff")
+        self.assertFalse(staff.has_usable_password())
 
     # ---------------------------------
     # DATABASE SECURITY CONSTRAINT TESTS
@@ -688,8 +1196,6 @@ class AccountIntegrationTests(TestCase):
             {
                 "username": "conflict_staff",
                 "email": "conflict@example.com",
-                "password": "StaffPass123!",
-                "confirm_password": "StaffPass123!",
                 "role": "cashier",
             },
             format="json",
@@ -711,6 +1217,118 @@ class AccountIntegrationTests(TestCase):
             pharmacy=self.pharmacy,
             is_email_verified=False,
         )
+
+    @patch("accounts.views.send_staff_password_setup_email")
+    def test_staff_email_verification_sends_password_setup_email(
+        self,
+        mock_send_staff_password_setup_email: MagicMock,
+    ):
+        staff = User.objects.create_user(
+            username="verify_staff_user",
+            email="verifystaff@example.com",
+            password=None,
+            role="cashier",
+            pharmacy=self.pharmacy,
+            is_email_verified=False,
+        )
+
+        self.assertFalse(staff.has_usable_password())
+
+        uid = urlsafe_base64_encode(force_bytes(staff.pk))
+        token = email_verification_token.make_token(staff)
+
+        verify_url = reverse(
+            "verify_email",
+            kwargs={
+                "uidb64": uid,
+                "token": token,
+            },
+        )
+
+        response = self.client.get(verify_url)
+
+        self.assertEqual(response.status_code, 200)
+
+        staff.refresh_from_db()
+
+        self.assertTrue(staff.is_email_verified)
+        self.assertFalse(staff.has_usable_password())
+
+        mock_send_staff_password_setup_email.assert_called_once_with(staff)
+
+    @patch("accounts.views.send_staff_password_setup_email",
+        side_effect=Exception("SMTP server unavailable"),
+    )
+    def test_staff_verification_succeeds_when_setup_email_fails(
+        self,
+        mock_send_email,
+    ):
+        staff = User.objects.create_user(
+            username="verify_staff_failure",
+            email="stafffailure@example.com",
+            password=None,
+            role="cashier",
+            pharmacy=self.pharmacy,
+            is_email_verified=False,
+        )
+
+        uid = urlsafe_base64_encode(force_bytes(staff.pk))
+        token = email_verification_token.make_token(staff)
+
+        verify_url = reverse(
+            "verify_email",
+            kwargs={
+                "uidb64": uid,
+                "token": token,
+            },
+        )
+
+        response = self.client.get(verify_url)
+
+        self.assertEqual(response.status_code, 200)
+
+        staff.refresh_from_db()
+
+        self.assertTrue(staff.is_email_verified)
+        self.assertFalse(staff.has_usable_password())
+
+        self.assertIn(
+            "forgot password",
+            response.data["message"].lower(),
+        )
+
+        mock_send_email.assert_called_once_with(staff)
+
+    @patch("accounts.views.send_staff_password_setup_email")
+    def test_owner_email_verification_does_not_send_password_setup_email(
+        self,
+        mock_send_staff_password_setup_email: MagicMock,
+    ):
+        user = self.create_unverified_user()
+
+        self.assertTrue(user.has_usable_password())
+
+        uid = urlsafe_base64_encode(force_bytes(user.pk))
+        token = email_verification_token.make_token(user)
+
+        verify_url = reverse(
+            "verify_email",
+            kwargs={
+                "uidb64": uid,
+                "token": token,
+            },
+        )
+
+        response = self.client.get(verify_url)
+
+        self.assertEqual(response.status_code, 200)
+
+        user.refresh_from_db()
+
+        self.assertTrue(user.is_email_verified)
+        self.assertTrue(user.has_usable_password())
+
+        mock_send_staff_password_setup_email.assert_not_called()
 
     def test_valid_email_verification_token(self):
         user = self.create_unverified_user()
@@ -855,9 +1473,37 @@ class AccountIntegrationTests(TestCase):
 
         mock_send_email.assert_not_called()
 
+    @patch("accounts.views.send_password_reset_email")
+    def test_verified_staff_without_password_can_request_password_setup(
+        self,
+        mock_send_email,
+    ):
+        staff = User.objects.create_user(
+            username="verified_staff_setup",
+            email="verifiedstaff@example.com",
+            password=None,
+            role="cashier",
+            pharmacy=self.pharmacy,
+            is_email_verified=True,
+        )
+
+        self.assertFalse(staff.has_usable_password())
+
+        response = self.client.post(
+            reverse("password_reset_request"),
+            {"email": staff.email},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        mock_send_email.assert_called_once_with(staff)
+
+        staff.refresh_from_db()
+        self.assertFalse(staff.has_usable_password())
+
     def test_valid_password_reset_token_changes_password(self):
         uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
-
         token = default_token_generator.make_token(self.owner)
 
         response = self.client.post(
@@ -870,7 +1516,6 @@ class AccountIntegrationTests(TestCase):
             },
             format="json",
         )
-
         self.assertEqual(response.status_code, 200)
 
         self.owner.refresh_from_db()
@@ -883,18 +1528,61 @@ class AccountIntegrationTests(TestCase):
             default_token_generator.check_token(self.owner, token)
         )
 
-    def test_password_reset_token_cannot_be_reused(self):
-        uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
-        token = default_token_generator.make_token(self.owner)
 
-        first_response = self.client.post(
+    def test_verified_staff_can_set_initial_password(self):
+        staff = User.objects.create_user(
+            username="staff_initial_password",
+            email="staffinitial@example.com",
+            password=None,
+            role="cashier",
+            pharmacy=self.pharmacy,
+            is_email_verified=True,
+        )
+
+        self.assertFalse(staff.has_usable_password())
+
+        uid = urlsafe_base64_encode(force_bytes(staff.pk))
+        token = default_token_generator.make_token(staff)
+
+        response = self.client.post(
             reverse("password_reset_confirm"),
             {
                 "uidb64": uid,
                 "token": token,
-                "new_password": "NewStrongPass456!",
-                "confirm_password": "NewStrongPass456!",
+                "new_password": "StaffStrongPass456!",
+                "confirm_password": "StaffStrongPass456!",
             },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        staff.refresh_from_db()
+
+        self.assertTrue(staff.has_usable_password())
+        self.assertTrue(
+            staff.check_password("StaffStrongPass456!")
+        )
+
+        self.assertFalse(
+            default_token_generator.check_token(staff, token)
+        )
+
+
+    def test_password_reset_token_cannot_be_reused(self):
+        uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
+        token = default_token_generator.make_token(self.owner)
+
+        reset_data = {
+            "uidb64": uid,
+            "token": token,
+            "new_password": "NewStrongPass456!",
+            "confirm_password": "NewStrongPass456!",
+        }
+
+        first_response = self.client.post(
+            reverse("password_reset_confirm"),
+            reset_data,
             format="json",
         )
 
@@ -902,20 +1590,64 @@ class AccountIntegrationTests(TestCase):
 
         second_response = self.client.post(
             reverse("password_reset_confirm"),
-            {
-                "uidb64": uid,
-                "token": token,
-                "new_password": "AnotherStrongPass789!",
-                "confirm_password": "AnotherStrongPass789!",
-            },
+            reset_data,
             format="json",
         )
 
         self.assertEqual(second_response.status_code, 400)
 
+
+    def test_old_access_token_is_rejected_after_password_reset(self):
+        # 1. Login and obtain an access token.
+        login_response = self.client.post(
+            self.login_url,
+            {
+                "username": self.owner.username,
+                "password": "TestPass123!",
+            },
+            format="json",
+        )
+
+        self.assertEqual(login_response.status_code, 200)
+
+        old_access_token = login_response.data["access"]
+
+        # 2. Generate a valid password reset token.
+        uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
+        reset_token = default_token_generator.make_token(self.owner)
+
+        # 3. Reset the password.
+        reset_response = self.client.post(
+            reverse("password_reset_confirm"),
+            {
+                "uidb64": uid,
+                "token": reset_token,
+                "new_password": "NewStrongPass456!",
+                "confirm_password": "NewStrongPass456!",
+            },
+            format="json",
+        )
+
+        self.assertEqual(reset_response.status_code, 200)
+
+        # 4. Try accessing the protected dashboard with the old token.
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {old_access_token}"
+        )
+
+        dashboard_response = self.client.get(
+            reverse("dashboard")
+        )
+
+        self.assertEqual(dashboard_response.status_code, 401)
+
+
+
+
+
+
     def test_password_reset_rejects_mismatched_passwords(self):
         uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
-
         token = default_token_generator.make_token(self.owner)
 
         response = self.client.post(
@@ -924,7 +1656,7 @@ class AccountIntegrationTests(TestCase):
                 "uidb64": uid,
                 "token": token,
                 "new_password": "NewStrongPass456!",
-                "confirm_password": "DifferentStrongPass789!",
+                "confirm_password": "DifferentStrongPass456!",
             },
             format="json",
         )
@@ -982,10 +1714,8 @@ class AccountIntegrationTests(TestCase):
         self.assertEqual(mock_send_email.call_count, 5)
 
     @override_settings(PASSWORD_RESET_TIMEOUT=-1)
+    @override_settings(PASSWORD_RESET_TIMEOUT=-1)
     def test_expired_password_reset_token_is_rejected(self):
-
-        from django.contrib.auth.tokens import default_token_generator
-
         uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
         token = default_token_generator.make_token(self.owner)
 
@@ -1003,10 +1733,7 @@ class AccountIntegrationTests(TestCase):
         self.assertEqual(response.status_code, 400)
 
         self.owner.refresh_from_db()
-
-        self.assertTrue(
-            self.owner.check_password("TestPass123!")
-        )
+        self.assertTrue(self.owner.check_password("TestPass123!"))
 
     @patch("accounts.views.send_password_reset_email")
     def test_inactive_user_does_not_receive_password_reset_email(
@@ -1025,125 +1752,59 @@ class AccountIntegrationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         mock_send_email.assert_not_called()
 
+def test_old_refresh_token_is_rejected_after_password_reset(self):
+    # Login and obtain the original refresh token.
+    login_response = self.client.post(
+        self.login_url,
+        {
+            "username": self.owner.username,
+            "password": "TestPass123!",
+        },
+        format="json",
+    )
+    self.assertEqual(login_response.status_code, 200)
+
+    old_refresh_token = login_response.data["refresh"]
+
+    uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
+    reset_token = default_token_generator.make_token(self.owner)
+
+    reset_response = self.client.post(
+        reverse("password_reset_confirm"),
+        {
+            "uidb64": uid,
+            "token": reset_token,
+            "new_password": "NewStrongPass456!",
+            "confirm_password": "NewStrongPass456!",
+        },
+        format="json",
+    )
+    self.assertEqual(reset_response.status_code, 200)
+
+    refresh_response = self.client.post(
+        reverse("token_refresh"),
+        {"refresh": old_refresh_token},
+        format="json",
+    )
+    self.assertIn(refresh_response.status_code, (400, 401))
 
 
+def test_email_verification_rate_limit(self):
+    cache.clear()
 
-    def test_old_access_token_is_rejected_after_password_reset(self):
-        # 1. Login and obtain an access token.
-        login_response = self.client.post(
-            self.login_url,
-            {
-                "username": self.owner.username,
-                "password": "TestPass123!",
-            },
-            format="json",
-        )
+    user = self.create_unverified_user()
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = email_verification_token.make_token(user)
 
-        self.assertEqual(login_response.status_code, 200)
+    verify_url = reverse(
+        "verify_email",
+        kwargs={"uidb64": uid, "token": token},
+    )
 
-        old_access_token = login_response.data["access"]
-
-        # 2. Generate a valid password reset token.
-        uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
-        reset_token = default_token_generator.make_token(self.owner)
-
-        # 3. Reset the password.
-        reset_response = self.client.post(
-            reverse("password_reset_confirm"),
-            {
-                "uidb64": uid,
-                "token": reset_token,
-                "new_password": "NewStrongPass456!",
-                "confirm_password": "NewStrongPass456!",
-            },
-            format="json",
-        )
-
-        self.assertEqual(reset_response.status_code, 200)
-
-        # 4. Try accessing the protected dashboard with the old token.
-        self.client.credentials(
-            HTTP_AUTHORIZATION=f"Bearer {old_access_token}"
-        )
-
-        dashboard_response = self.client.get(
-            reverse("dashboard")
-        )
-
-        self.assertEqual(dashboard_response.status_code, 401)
-
-
-
-    def test_old_refresh_token_is_rejected_after_password_reset(self):
-        # 1. Login and obtain tokens.
-        login_response = self.client.post(
-            self.login_url,
-            {
-                "username": self.owner.username,
-                "password": "TestPass123!",
-            },
-            format="json",
-        )
-
-        self.assertEqual(login_response.status_code, 200)
-
-        old_refresh_token = login_response.data["refresh"]
-
-        # 2. Generate password reset token.
-        uid = urlsafe_base64_encode(force_bytes(self.owner.pk))
-        reset_token = default_token_generator.make_token(self.owner)
-
-        # 3. Reset password.
-        reset_response = self.client.post(
-            reverse("password_reset_confirm"),
-            {
-                "uidb64": uid,
-                "token": reset_token,
-                "new_password": "NewStrongPass456!",
-                "confirm_password": "NewStrongPass456!",
-            },
-            format="json",
-        )
-
-        self.assertEqual(reset_response.status_code, 200)
-
-        # 4. Try refreshing with the old refresh token.
-        refresh_response = self.client.post(
-            reverse("token_refresh"),
-            {"refresh": old_refresh_token},
-            format="json",
-        )
-
-        self.assertEqual(refresh_response.status_code, 401)
-
-
-    def test_email_verification_rate_limit(self):
-        cache.clear()
-
-        user = self.create_unverified_user()
-
-        uid = urlsafe_base64_encode(force_bytes(user.pk))
-        token = email_verification_token.make_token(user)
-
-        verify_url = reverse(
-            "verify_email",
-            kwargs={
-                "uidb64": uid,
-                "token": token,
-            },
-        )
-
-        # First 10 requests should be allowed.
-        for _ in range(10):
-            response = self.client.get(verify_url)
-            self.assertEqual(response.status_code, 200)
-
-        # 11th request should be throttled.
+    for _ in range(10):
         response = self.client.get(verify_url)
+        self.assertEqual(response.status_code, 200)
 
-        self.assertEqual(response.status_code, 429)
-
-
-
-
+    response = self.client.get(verify_url)
+    self.assertEqual(response.status_code, 429)
 

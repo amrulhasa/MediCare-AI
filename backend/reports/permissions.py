@@ -15,6 +15,14 @@ class ReportPermission(BasePermission):
             'accountant',
         ],
 
+                'daily_sales': [
+            'pharmacy_owner',
+            'manager',
+            'pharmacist',
+            'cashier',
+            'accountant',
+        ],
+
         'sales_trend': [
             'pharmacy_owner',
             'manager',

@@ -290,6 +290,7 @@ class ReportsAPITestCase(TestCase):
 
         self.report_urls = {
             'monthly_sales': '/api/reports/monthly-sales-report/',
+            'daily_sales': '/api/reports/daily-sales-report/',
             'stock': '/api/reports/stock-report/',
             'purchase': '/api/reports/purchase-report/',
             'profit': '/api/reports/profit-report/',
@@ -299,6 +300,14 @@ class ReportsAPITestCase(TestCase):
 
         self.allowed_roles = {
             'monthly_sales': [
+                'pharmacy_owner',
+                'manager',
+                'pharmacist',
+                'cashier',
+                'accountant',
+            ],
+
+                'daily_sales': [
                 'pharmacy_owner',
                 'manager',
                 'pharmacist',
@@ -641,6 +650,67 @@ class ReportsAPITestCase(TestCase):
             Decimal('25.00'),
         )
 
+
+        # Supplier-wise summary
+        self.assertEqual(len(data['supplier_summary']), 1)
+
+        supplier_data = data['supplier_summary'][0]
+
+        self.assertEqual(
+            supplier_data['supplier__name'],
+            'Test Supplier',
+        )
+        self.assertEqual(
+            supplier_data['total_purchases'],
+            3,
+        )
+        self.assertEqual(
+            supplier_data['total_purchase_amount'],
+            Decimal('175.00'),
+        )
+
+        # Purchase transaction details
+        self.assertEqual(len(data['details']), 3)
+
+        purchase_details = {
+            item['invoice_number']: item
+            for item in data['details']
+        }
+
+        self.assertEqual(
+            set(purchase_details.keys()),
+            {'PUR-001', 'PUR-002', 'PUR-003'},
+        )
+
+        completed = purchase_details['PUR-001']
+
+        self.assertEqual(
+            completed['supplier__name'],
+            'Test Supplier',
+        )
+        self.assertEqual(
+            completed['purchased_by__username'],
+            self.users['pharmacy_owner'].username,
+        )
+        self.assertEqual(
+            completed['status'],
+            'completed',
+        )
+        self.assertEqual(
+            completed['total_amount'],
+            Decimal('100.00'),
+        )
+
+        self.assertEqual(
+            purchase_details['PUR-002']['status'],
+            'pending',
+        )
+        self.assertEqual(
+            purchase_details['PUR-003']['status'],
+            'cancelled',
+        )
+
+
     # ==================================
     # 5. Profit Report
     # ==================================
@@ -737,6 +807,145 @@ class ReportsAPITestCase(TestCase):
             Decimal('30.00'),
         )
 
+            # ==================================
+    # 8. Daily Sales Report
+    # ==================================
+
+    def test_daily_sales_report_calculation_and_details(self):
+
+        self.authenticate_as(self.users['pharmacy_owner'])
+
+        response = self.client.get(
+            self.report_urls['daily_sales']
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK
+        )
+
+        self.assertEqual(
+            response.data['date'],
+            self.today.isoformat()
+        )
+
+        summary = response.data['summary']
+
+        self.assertEqual(summary['total_sales'], 1)
+        self.assertEqual(
+            summary['total_revenue'],
+            Decimal('30.00')
+        )
+        self.assertEqual(summary['total_items_sold'], 3)
+        self.assertEqual(
+            summary['average_sale_value'],
+            Decimal('30.00')
+        )
+
+        self.assertEqual(len(response.data['details']), 1)
+
+        detail = response.data['details'][0]
+
+        self.assertEqual(
+            detail['invoice_number'],
+            'TEST-SALE-001'
+        )
+        self.assertEqual(
+            detail['cashier_username'],
+            self.users['pharmacy_owner'].username
+        )
+        self.assertEqual(detail['payment_method'], 'cash')
+        self.assertEqual(
+            detail['amount'],
+            Decimal('30.00')
+        )
+
+    def test_daily_sales_report_date_filter(self):
+
+        self.authenticate_as(self.users['manager'])
+
+        future_date = (
+            self.today + timedelta(days=1)
+        ).isoformat()
+
+        response = self.client.get(
+            self.report_urls['daily_sales'],
+            {'date': future_date}
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK
+        )
+
+        self.assertEqual(
+            response.data['date'],
+            future_date
+        )
+
+        self.assertEqual(
+            response.data['summary']['total_sales'],
+            0
+        )
+
+        self.assertEqual(
+            response.data['summary']['total_revenue'],
+            Decimal('0.00')
+        )
+
+        self.assertEqual(
+            response.data['summary']['total_items_sold'],
+            0
+        )
+
+        self.assertEqual(response.data['details'], [])
+
+    def test_daily_sales_report_invalid_date(self):
+
+        self.authenticate_as(self.users['pharmacy_owner'])
+
+        response = self.client.get(
+            self.report_urls['daily_sales'],
+            {'date': '17-12-2026'}
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_400_BAD_REQUEST
+        )
+
+    def test_daily_sales_report_tenant_isolation(self):
+
+        self.authenticate_as(self.other_owner)
+
+        response = self.client.get(
+            self.report_urls['daily_sales']
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_200_OK
+        )
+
+        summary = response.data['summary']
+
+        self.assertEqual(summary['total_sales'], 1)
+
+        self.assertEqual(
+            summary['total_revenue'],
+            Decimal('900.00')
+        )
+
+        self.assertEqual(
+            summary['total_items_sold'],
+            9
+        )
+
+        self.assertEqual(
+    response.data['details'][0]['invoice_number'],
+    'OTHER-SALE-001'
+)
+
     # ==================================
     # 8. Tenant Isolation
     # ==================================
@@ -785,6 +994,40 @@ class ReportsAPITestCase(TestCase):
             response.data['total_purchase_amount'],
             Decimal('175.00'),
         )
+
+
+        # Supplier summary must contain only current pharmacy data.
+        self.assertEqual(
+            len(response.data['supplier_summary']),
+            1,
+        )
+
+        self.assertEqual(
+            response.data['supplier_summary'][0]['supplier__name'],
+            'Test Supplier',
+        )
+
+        # Transaction details must exclude other pharmacy purchases.
+        self.assertEqual(
+            len(response.data['details']),
+            3,
+        )
+
+        invoice_numbers = {
+            item['invoice_number']
+            for item in response.data['details']
+        }
+
+        self.assertEqual(
+            invoice_numbers,
+            {'PUR-001', 'PUR-002', 'PUR-003'},
+        )
+
+        self.assertNotIn(
+            'OTHER-PUR-001',
+            invoice_numbers,
+        )
+
 
     def test_profit_report_tenant_isolation(self):
 

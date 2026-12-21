@@ -640,15 +640,18 @@ class SalesIntegrationTests(TestCase):
         )
 
         self.assertEqual(daily_response.status_code, 200)
-        self.assertEqual(daily_response.data["total_sales"], 1)
+        self.assertEqual(
+            daily_response.data["summary"]["total_sales"],
+            1,
+        )
 
         self.assertEqual(
-            Decimal(str(daily_response.data["total_revenue"])),
+            Decimal(str(daily_response.data["summary"]["total_revenue"])),
             Decimal("30.00"),
         )
 
         self.assertEqual(
-            daily_response.data["total_items_sold"],
+            daily_response.data["summary"]["total_items_sold"],
             2,
         )
 

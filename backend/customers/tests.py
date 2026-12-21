@@ -476,14 +476,17 @@ class CustomerModuleTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
 
-    def test_archived_customer_hidden_from_list(self):
+    def test_owner_can_view_archived_customers(self):
 
         self.customer.is_active = False
         self.customer.save()
 
         self.authenticate(self.owner)
 
-        response = self.client.get(self.list_url)
+        response = self.client.get(
+            self.list_url,
+            {"status": "archived"}
+        )
 
         self.assertEqual(response.status_code, 200)
 
@@ -494,7 +497,66 @@ class CustomerModuleTests(TestCase):
 
         customer_ids = [item["id"] for item in data]
 
-        self.assertNotIn(self.customer.id, customer_ids)
+        self.assertIn(self.customer.id, customer_ids)
+
+    def test_manager_can_view_archived_customers(self):
+
+        self.customer.is_active = False
+        self.customer.save()
+
+        self.authenticate(self.manager)
+
+        response = self.client.get(
+            self.list_url,
+            {"status": "archived"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_pharmacist_cannot_view_archived_customers(self):
+
+        self.customer.is_active = False
+        self.customer.save()
+
+        self.authenticate(self.pharmacist)
+
+        response = self.client.get(
+            self.list_url,
+            {"status": "archived"}
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_archived_customer_list_respects_tenant_isolation(self):
+
+        self.customer.is_active = False
+        self.customer.save()
+
+        other_customer = Customer.objects.create(
+            pharmacy=self.pharmacy2,
+            name="Other Archived Customer",
+            phone="01830000999",
+            is_active=False,
+        )
+
+        self.authenticate(self.owner)
+
+        response = self.client.get(
+            self.list_url,
+            {"status": "archived"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data
+
+        if isinstance(data, dict):
+            data = data["results"]
+
+        customer_ids = [item["id"] for item in data]
+
+        self.assertIn(self.customer.id, customer_ids)
+        self.assertNotIn(other_customer.id, customer_ids)
 
     def test_archived_customer_detail_remains_accessible(self):
 

@@ -1,4 +1,5 @@
-
+from datetime import datetime
+from decimal import Decimal
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
@@ -196,6 +197,10 @@ class PurchaseReportView(APIView):
             pharmacy_id=request.user.pharmacy_id
         )
 
+        # ----------------------------------
+        # Overall Purchase Summary
+        # ----------------------------------
+
         report = purchases.aggregate(
             total_purchases=Count('id'),
             total_purchase_amount=Sum('total_amount'),
@@ -228,6 +233,45 @@ class PurchaseReportView(APIView):
             ),
         )
 
+        # ----------------------------------
+        # Supplier-wise Purchase Summary
+        # ----------------------------------
+
+        supplier_summary = (
+            purchases
+            .values(
+                'supplier_id',
+                'supplier__name',
+            )
+            .annotate(
+                total_purchases=Count('id'),
+                total_purchase_amount=Sum('total_amount'),
+            )
+            .order_by('-total_purchase_amount')
+        )
+
+        # ----------------------------------
+        # Purchase Transaction Details
+        # ----------------------------------
+
+        purchase_details = (
+            purchases
+            .select_related(
+                'supplier',
+                'purchased_by',
+            )
+            .values(
+                'id',
+                'invoice_number',
+                'supplier__name',
+                'purchased_by__username',
+                'purchase_date',
+                'status',
+                'total_amount',
+            )
+            .order_by('-created_at')
+        )
+
         return Response({
             'total_purchases': report['total_purchases'],
             'total_purchase_amount': (
@@ -248,6 +292,9 @@ class PurchaseReportView(APIView):
             'cancelled_purchase_amount': (
                 report['cancelled_purchase_amount'] or 0
             ),
+
+            'supplier_summary': list(supplier_summary),
+            'details': list(purchase_details),
         })
 
 
@@ -365,3 +412,101 @@ class SalesTrendReportView(APIView):
             }
             for item in report
         ])
+
+    # ==========================================
+# 7. Daily Sales Report
+# ==========================================
+
+class DailySalesReportView(APIView):
+
+    permission_classes = [ReportPermission]
+    report_type = 'daily_sales'
+
+    def get(self, request):
+
+        date_string = request.query_params.get('date')
+
+        if date_string:
+            try:
+                selected_date = datetime.strptime(
+                    date_string,
+                    '%Y-%m-%d'
+                ).date()
+
+                if selected_date.isoformat() != date_string:
+                    raise ValueError
+
+            except ValueError:
+                return Response(
+                    {
+                        'error': 'Invalid date format. Use YYYY-MM-DD.'
+                    },
+                    status=400
+                )
+
+        else:
+            selected_date = timezone.localdate()
+
+        pharmacy_id = request.user.pharmacy_id
+
+        sales = Sale.objects.filter(
+            pharmacy_id=pharmacy_id,
+            created_at__date=selected_date
+        )
+
+        summary = sales.aggregate(
+            total_sales=Count('id'),
+            total_revenue=Sum('total_amount')
+        )
+
+        total_sales = summary['total_sales'] or 0
+        total_revenue = summary['total_revenue'] or Decimal('0.00')
+
+        items_summary = SaleItem.objects.filter(
+            sale__pharmacy_id=pharmacy_id,
+            sale__created_at__date=selected_date
+        ).aggregate(
+            total_items_sold=Sum('quantity')
+        )
+
+        total_items_sold = (
+            items_summary['total_items_sold'] or 0
+        )
+
+        average_sale_value = (
+            total_revenue / total_sales
+            if total_sales
+            else Decimal('0.00')
+        )
+
+        sale_details = sales.select_related(
+            'sold_by'
+        ).order_by('-created_at')
+
+        details = []
+
+        for sale in sale_details:
+
+            local_created_at = timezone.localtime(
+                sale.created_at
+            )
+
+            details.append({
+                'invoice_number': sale.invoice_number,
+                'customer_name': sale.customer_name or '',
+                'cashier_username': sale.sold_by.username,
+                'time': local_created_at.strftime('%I:%M:%S %p'),
+                'payment_method': sale.payment_method,
+                'amount': sale.total_amount,
+            })
+
+        return Response({
+            'date': selected_date.isoformat(),
+            'summary': {
+                'total_sales': total_sales,
+                'total_revenue': total_revenue,
+                'total_items_sold': total_items_sold,
+                'average_sale_value': average_sale_value,
+            },
+            'details': details,
+        })

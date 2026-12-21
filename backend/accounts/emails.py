@@ -82,3 +82,43 @@ def send_password_reset_email(user):
         recipient_list=[user.email],
         fail_silently=False,
     )
+# ---------------------------------
+# STAFF PASSWORD SETUP EMAIL
+# ---------------------------------
+
+def send_staff_password_setup_email(user):
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = default_token_generator.make_token(user)
+
+    frontend_url = getattr(
+        settings,
+        "FRONTEND_URL",
+        "http://localhost:5173",
+    )
+
+    setup_url = (
+        f"{frontend_url}/reset-password/{uid}/{token}"
+    )
+
+    subject = "Set Up Your MediCare AI Password"
+
+    message = (
+        f"Hello {user.first_name or user.username},\n\n"
+        "Your email address has been verified successfully.\n"
+        "Your MediCare AI staff account is almost ready.\n\n"
+        "Please create your account password by opening "
+        "the following link:\n\n"
+        f"{setup_url}\n\n"
+        "This link expires after 24 hours and can only "
+        "be used once.\n\n"
+        "If you did not expect this account, please ignore "
+        "this email."
+    )
+
+    return send_mail(
+        subject=subject,
+        message=message,
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+        fail_silently=False,
+    )

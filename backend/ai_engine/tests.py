@@ -1,25 +1,26 @@
-
 from datetime import date, timedelta
+from contextlib import ExitStack
+from unittest.mock import patch, MagicMock
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
+from django.db.models.deletion import ProtectedError
+
+from rest_framework.test import APIClient
 
 from accounts.models import User
 from pharmacy.models import Pharmacy
 from medicines.models import Medicine, MedicineBatch
-from ai_engine.services import calculate_demand_prediction
-from datetime import date, timedelta
-from django.utils import timezone
 from sales.models import Sale, SaleItem
-from ai_engine.services import get_monthly_medicine_sales
-from unittest.mock import patch, MagicMock
-from django.test import override_settings
-from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
+from purchases.models import Purchase
+from suppliers.models import Supplier
 from ai_engine.models import MedicineDemandForecast
-from django.db.models.deletion import ProtectedError
-from rest_framework.test import APIClient
-from contextlib import ExitStack
-
+from ai_engine.services import (
+    calculate_demand_prediction,
+    get_monthly_medicine_sales,
+)
 
 class AIEngineTestBase(TestCase):
     """
@@ -2290,12 +2291,458 @@ class BusinessAssistantSecurityTests(AIEngineTestBase):
         self.assertIn('error', response.data)
 
 
+class BusinessAssistantMetricsTests(AIEngineTestBase):
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.owner)
+
+    def create_sale(self, invoice, amount, created_at=None):
+        sale = Sale.objects.create(
+            pharmacy=self.pharmacy,
+            invoice_number=invoice,
+            sold_by=self.owner,
+            total_amount=amount,
+            payment_method='cash',
+        )
+
+        if created_at:
+            Sale.objects.filter(pk=sale.pk).update(
+                created_at=created_at
+            )
+
+        return sale
+
+    def test_sales_revenue_and_gross_profit_metrics(self):
+        now = timezone.localtime().replace(
+    hour=12,
+    minute=0,
+    second=0,
+    microsecond=0,
+)
+
+        today_sale = self.create_sale(
+            'AI-METRIC-001',
+            '100.00',
+            now,
+        )
+
+        self.create_sale(
+            'AI-METRIC-002',
+            '50.00',
+            now - timedelta(hours=1),
+        )
+
+        self.create_sale(
+            'AI-METRIC-003',
+            '25.00',
+            now - timedelta(days=40),
+        )
+
+        batch = self.create_batch(
+            quantity=100,
+            purchase_price='30.00',
+            selling_price='50.00',
+        )
+
+        SaleItem.objects.create(
+            sale=today_sale,
+            medicine=self.medicine,
+            batch=batch,
+            quantity=2,
+            unit_price='50.00',
+            purchase_price='30.00',
+            subtotal='100.00',
+        )
+
+        second_sale = Sale.objects.get(
+            invoice_number='AI-METRIC-002',
+            pharmacy=self.pharmacy,
+        )
+
+        SaleItem.objects.create(
+            sale=second_sale,
+            medicine=self.medicine,
+            batch=batch,
+            quantity=1,
+            unit_price='50.00',
+            purchase_price=None,
+            subtotal='50.00',
+        )
+
+        # Another pharmacy's sale must never be included.
+        Sale.objects.create(
+            pharmacy=self.other_pharmacy,
+            invoice_number='OTHER-PHARMACY-001',
+            sold_by=self.other_owner,
+            total_amount='999.00',
+            payment_method='cash',
+        )
+
+        with patch('ai_engine.views.ask_gemini') as mock_gemini:
+            mock_gemini.return_value = {
+                'success': True,
+                'answer': 'Metrics analysis completed.',
+            }
+
+            response = self.client.post(
+                '/api/ai/business-assistant/',
+                {'question': 'Analyze sales and profit.'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data['pharmacy_data']
+
+        self.assertEqual(data['sales_summary']['all_time']['total_sales'], 3)
+        self.assertEqual(
+            data['sales_summary']['all_time']['total_revenue'],
+            '175.00',
+        )
+
+        self.assertEqual(data['sales_summary']['today']['total_sales'], 2)
+        self.assertEqual(
+            data['sales_summary']['today']['total_revenue'],
+            '150.00',
+        )
+
+        self.assertEqual(
+            data['sales_summary']['current_month']['total_sales'],
+            2,
+        )
+
+        self.assertEqual(
+            data['sales_summary']['current_month']['total_revenue'],
+            '150.00',
+        )
+
+        self.assertEqual(
+            data['gross_profit']['gross_profit'],
+            '40.00',
+        )
+
+        self.assertEqual(
+            data['gross_profit']['items_missing_purchase_cost'],
+            1,
+        )
 
 
+    def test_medicine_wise_profit_metrics_are_pharmacy_isolated(self):
+        sale = self.create_sale(
+            'AI-MEDICINE-PROFIT-001',
+            '100.00',
+            timezone.now(),
+        )
+
+        batch = self.create_batch(
+            quantity=100,
+            purchase_price='30.00',
+            selling_price='50.00',
+        )
+
+        SaleItem.objects.create(
+            sale=sale,
+            medicine=self.medicine,
+            batch=batch,
+            quantity=2,
+            unit_price='50.00',
+            purchase_price='30.00',
+            subtotal='100.00',
+        )
+
+        other_batch = self.create_batch(
+            medicine=self.other_medicine,
+            batch_number='OTHER-PHARMACY-BATCH',
+            quantity=100,
+            purchase_price='5.00',
+            selling_price='10.00',
+        )
+
+        other_sale = Sale.objects.create(
+            pharmacy=self.other_pharmacy,
+            invoice_number='AI-OTHER-MEDICINE-001',
+            sold_by=self.other_owner,
+            total_amount='999.00',
+            payment_method='cash',
+        )
+
+        SaleItem.objects.create(
+            sale=other_sale,
+            medicine=self.other_medicine,
+            batch=other_batch,
+            quantity=10,
+            unit_price='10.00',
+            purchase_price='5.00',
+            subtotal='100.00',
+        )
+
+        with patch('ai_engine.views.ask_gemini') as mock_gemini:
+            mock_gemini.return_value = {
+                'success': True,
+                'answer': 'Medicine-wise analysis completed.',
+            }
+
+            response = self.client.post(
+                '/api/ai/business-assistant/',
+                {'question': 'Analyze medicine-wise profit.'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data['pharmacy_data']
+
+        self.assertIn('medicine_performance', data)
+
+        performance = data['medicine_performance']
+
+        self.assertEqual(len(performance), 1)
+
+        medicine_data = performance[0]
+
+        self.assertEqual(
+            medicine_data['medicine_name'],
+            self.medicine.name,
+        )
+        self.assertEqual(medicine_data['quantity_sold'], 2)
+        self.assertEqual(medicine_data['revenue'], '100.00')
+        self.assertEqual(medicine_data['cost_of_goods_sold'], '60.00')
+        self.assertEqual(medicine_data['gross_profit'], '40.00')
+        self.assertIsNotNone(medicine_data['last_sold_at'])
+
+        gross_profit = data['gross_profit']
+
+        self.assertEqual(gross_profit['sales_amount'], '100.00')
+        self.assertEqual(gross_profit['cost_of_goods_sold'], '60.00')
+        self.assertEqual(gross_profit['gross_profit'], '40.00')
 
 
+    def test_purchase_metrics_include_only_completed_purchases(self):
+        supplier = Supplier.objects.create(
+            pharmacy=self.pharmacy,
+            name='AI Test Supplier',
+            phone='01711111111',
+        )
+
+        Purchase.objects.create(
+            pharmacy=self.pharmacy,
+            supplier=supplier,
+            invoice_number='AI-PURCHASE-001',
+            purchased_by=self.owner,
+            total_amount='120.00',
+            status='completed',
+        )
+
+        Purchase.objects.create(
+            pharmacy=self.pharmacy,
+            supplier=supplier,
+            invoice_number='AI-PURCHASE-002',
+            purchased_by=self.owner,
+            total_amount='80.00',
+            status='pending',
+        )
+
+        Purchase.objects.create(
+            pharmacy=self.pharmacy,
+            supplier=supplier,
+            invoice_number='AI-PURCHASE-003',
+            purchased_by=self.owner,
+            total_amount='30.00',
+            status='cancelled',
+        )
+
+        Supplier.objects.create(
+            pharmacy=self.other_pharmacy,
+            name='Other Pharmacy Supplier',
+            phone='01722222222',
+        )
+
+        with patch('ai_engine.views.ask_gemini') as mock_gemini:
+            mock_gemini.return_value = {
+                'success': True,
+                'answer': 'Purchase analysis completed.',
+            }
+
+            response = self.client.post(
+                '/api/ai/business-assistant/',
+                {'question': 'Analyze my purchases.'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data['pharmacy_data']
+
+        self.assertEqual(
+            data['purchase_summary']['completed_count'],
+            1,
+        )
+
+        self.assertEqual(
+            data['purchase_summary']['completed_amount'],
+            '120.00',
+        )
+
+        self.assertEqual(data['total_suppliers'], 1)
 
 
+    def test_expiry_risk_metrics_are_pharmacy_isolated(self):
+        today = timezone.localdate()
 
+        self.create_batch(
+            batch_number='AI-EXPIRED-001',
+            quantity=10,
+            expiry_date=today - timedelta(days=1),
+        )
 
+        self.create_batch(
+            batch_number='AI-EXPIRING-001',
+            quantity=20,
+            expiry_date=today + timedelta(days=15),
+        )
+
+        # Another pharmacy's expired batch must be excluded.
+        self.create_batch(
+            medicine=self.other_medicine,
+            batch_number='AI-OTHER-EXPIRED-001',
+            quantity=50,
+            expiry_date=today - timedelta(days=2),
+        )
+
+        with patch('ai_engine.views.ask_gemini') as mock_gemini:
+            mock_gemini.return_value = {
+                'success': True,
+                'answer': 'Expiry analysis completed.',
+            }
+
+            response = self.client.post(
+                '/api/ai/business-assistant/',
+                {'question': 'Analyze expiry risks.'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data['pharmacy_data']
+        expiry_summary = data['expiry_risk_summary']
+
+        self.assertEqual(expiry_summary['total_batches'], 2)
+        self.assertEqual(expiry_summary['expired'], 1)
+        self.assertEqual(expiry_summary['high'], 1)
+
+    def test_low_stock_risk_metrics(self):
+        self.medicine.reorder_level = 100
+        self.medicine.save(update_fields=['reorder_level'])
+
+        self.create_batch(
+            batch_number='AI-LOW-STOCK-001',
+            quantity=10,
+            expiry_date=timezone.localdate() + timedelta(days=90),
+        )
+
+        with patch('ai_engine.views.ask_gemini') as mock_gemini:
+            mock_gemini.return_value = {
+                'success': True,
+                'answer': 'Low stock analysis completed.',
+            }
+
+            response = self.client.post(
+                '/api/ai/business-assistant/',
+                {'question': 'Analyze low stock risks.'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data['pharmacy_data']
+        low_stock_summary = data['low_stock_risk_summary']
+
+        self.assertEqual(low_stock_summary['total_medicines'], 1)
+        self.assertEqual(low_stock_summary['high'], 1)
+
+    def test_slow_moving_medicine_metrics(self):
+        batch = self.create_batch(
+            batch_number='AI-SLOW-MOVING-001',
+            quantity=100,
+            expiry_date=timezone.localdate() + timedelta(days=180),
+        )
+
+        sale = self.create_sale(
+            'AI-SLOW-MOVING-SALE-001',
+            '20.00',
+        )
+
+        SaleItem.objects.create(
+            sale=sale,
+            medicine=self.medicine,
+            batch=batch,
+            quantity=2,
+            unit_price='10.00',
+            purchase_price='5.00',
+            subtotal='20.00',
+        )
+
+        with patch('ai_engine.views.ask_gemini') as mock_gemini:
+            mock_gemini.return_value = {
+                'success': True,
+                'answer': 'Slow moving analysis completed.',
+            }
+
+            response = self.client.post(
+                '/api/ai/business-assistant/',
+                {'question': 'Analyze slow moving medicines.'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data['pharmacy_data']
+        slow_summary = data['slow_moving_summary']
+
+        self.assertEqual(slow_summary['total_medicines'], 1)
+        self.assertEqual(slow_summary['slow_moving'], 1)
+
+    def test_overstock_medicine_metrics(self):
+        batch = self.create_batch(
+            batch_number='AI-OVERSTOCK-001',
+            quantity=100,
+            expiry_date=timezone.localdate() + timedelta(days=180),
+        )
+
+        sale = self.create_sale(
+            'AI-OVERSTOCK-SALE-001',
+            '60.00',
+        )
+
+        SaleItem.objects.create(
+            sale=sale,
+            medicine=self.medicine,
+            batch=batch,
+            quantity=6,
+            unit_price='10.00',
+            purchase_price='5.00',
+            subtotal='60.00',
+        )
+
+        with patch('ai_engine.views.ask_gemini') as mock_gemini:
+            mock_gemini.return_value = {
+                'success': True,
+                'answer': 'Overstock analysis completed.',
+            }
+
+            response = self.client.post(
+                '/api/ai/business-assistant/',
+                {'question': 'Analyze overstock medicines.'},
+                format='json',
+            )
+
+        self.assertEqual(response.status_code, 200)
+
+        data = response.data['pharmacy_data']
+        overstock_summary = data['overstock_summary']
+
+        self.assertEqual(overstock_summary['total_medicines'], 1)
+        self.assertEqual(len(overstock_summary['medicine_names']), 1)
 
