@@ -15,7 +15,7 @@ class PharmacyPermission(BasePermission):
         if request.method == 'DELETE':
             return False
 
-               # Only Platform Admin can create pharmacies
+        # Only Platform Admin can create pharmacies
         # or access approval actions.
         if request.method == 'POST':
             return (
@@ -25,6 +25,7 @@ class PharmacyPermission(BasePermission):
                     'approve',
                     'reject',
                     'suspend',
+                    'reactivate',
                 }
             )
         return True
@@ -48,6 +49,7 @@ class PharmacyPermission(BasePermission):
                 'approve',
                 'reject',
                 'suspend',
+                'reactivate',
             }
 
         # Other users can access only their own pharmacy.
@@ -89,3 +91,14 @@ class ApprovedPharmacyPermission(BasePermission):
             return False
 
         return True
+
+
+class PlatformAdminAuditPermission(BasePermission):
+
+    def has_permission(self, request, view):
+
+        return (
+            request.user.is_authenticated
+            and request.user.role == 'platform_admin'
+            and request.method in SAFE_METHODS
+        )

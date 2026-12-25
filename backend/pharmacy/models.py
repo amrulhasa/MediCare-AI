@@ -1,4 +1,5 @@
 
+from django.conf import settings
 from django.db import models
 from django.db.models.functions import Lower
 
@@ -44,3 +45,52 @@ class Pharmacy(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PharmacyAuditLog(models.Model):
+
+    ACTION_CHOICES = (
+        ('approve', 'Pharmacy Approved'),
+        ('reject', 'Pharmacy Rejected'),
+        ('suspend', 'Pharmacy Suspended'),
+        ('reactivate', 'Pharmacy Reactivated'),
+    )
+
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='pharmacy_audit_logs'
+    )
+
+    pharmacy = models.ForeignKey(
+        Pharmacy,
+        on_delete=models.PROTECT,
+        related_name='audit_logs'
+    )
+
+    action = models.CharField(
+        max_length=20,
+        choices=ACTION_CHOICES
+    )
+
+    old_status = models.CharField(max_length=20)
+
+    new_status = models.CharField(max_length=20)
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+        db_index=True
+    )
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name = 'Pharmacy Audit Log'
+        verbose_name_plural = 'Pharmacy Audit Logs'
+
+    def __str__(self):
+        return (
+            f"{self.action}: {self.pharmacy.name} "
+            f"({self.old_status} → {self.new_status})"
+        )

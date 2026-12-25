@@ -1,15 +1,19 @@
 
 from django.db import transaction
 
-from rest_framework import viewsets, status
+from rest_framework import viewsets, status, mixins
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-
-from .models import Pharmacy
-from .serializers import PharmacySerializer
-from .permissions import PharmacyPermission
-
+from .models import Pharmacy, PharmacyAuditLog
+from .serializers import (
+    PharmacySerializer,
+    PharmacyAuditLogSerializer,
+)
+from .permissions import (
+    PharmacyPermission,
+    PlatformAdminAuditPermission,
+)
 
 class PharmacyViewSet(viewsets.ModelViewSet):
 
@@ -58,6 +62,8 @@ class PharmacyViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
+            old_status = pharmacy.status
+
             pharmacy.status = new_status
 
             update_fields = ['status']
@@ -69,6 +75,15 @@ class PharmacyViewSet(viewsets.ModelViewSet):
 
             pharmacy.save(
                 update_fields=update_fields
+            )
+
+            # Record the successful administrative action.
+            PharmacyAuditLog.objects.create(
+                actor=self.request.user,
+                pharmacy=pharmacy,
+                action=self.action,
+                old_status=old_status,
+                new_status=new_status,
             )
 
         return Response({
@@ -115,4 +130,39 @@ class PharmacyViewSet(viewsets.ModelViewSet):
             'suspended',
             "Only approved pharmacies can be suspended.",
             "Pharmacy suspended successfully."
+        )
+
+    @action(detail=True, methods=['post'])
+    def reactivate(self, request, pk=None):
+
+        pharmacy = self.get_object()
+
+        return self._update_pharmacy_status(
+            pharmacy.pk,
+            'suspended',
+            'approved',
+            "Only suspended pharmacies can be reactivated.",
+            "Pharmacy reactivated successfully."
+        )
+
+
+class PharmacyAuditLogViewSet(
+    mixins.ListModelMixin,
+    viewsets.GenericViewSet
+):
+
+    serializer_class = PharmacyAuditLogSerializer
+
+    permission_classes = [
+        IsAuthenticated,
+        PlatformAdminAuditPermission,
+    ]
+
+    def get_queryset(self):
+
+        return (
+            PharmacyAuditLog.objects
+            .select_related('pharmacy', 'actor')
+            .all()
+            .order_by('-created_at')
         )

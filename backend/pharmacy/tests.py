@@ -8,7 +8,7 @@ from django.db import IntegrityError, transaction, close_old_connections
 
 from rest_framework.test import APIClient
 
-from .models import Pharmacy
+from .models import Pharmacy, PharmacyAuditLog
 
 
 User = get_user_model()
@@ -348,6 +348,45 @@ class PharmacyAPITests(TestCase):
         self.assertTrue(self.pharmacy1.is_verified)
         self.assertTrue(self.pharmacy1.is_active)
 
+    def test_platform_admin_can_reactivate_suspended_pharmacy(self):
+
+        self.authenticate(self.platform_admin)
+
+        self.pharmacy1.status = "suspended"
+        self.pharmacy1.save(update_fields=["status"])
+
+        response = self.client.post(
+            reverse(
+                "pharmacy-reactivate",
+                kwargs={"pk": self.pharmacy1.pk}
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        self.pharmacy1.refresh_from_db()
+
+        self.assertEqual(self.pharmacy1.status, "approved")
+        self.assertTrue(self.pharmacy1.is_verified)
+        self.assertTrue(self.pharmacy1.is_active)
+
+    def test_cannot_reactivate_non_suspended_pharmacy(self):
+
+        self.authenticate(self.platform_admin)
+
+        response = self.client.post(
+            reverse(
+                "pharmacy-reactivate",
+                kwargs={"pk": self.pharmacy1.pk}
+            )
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.pharmacy1.refresh_from_db()
+
+        self.assertEqual(self.pharmacy1.status, "approved")
+
     def test_owner_cannot_approve_pharmacy(self):
 
         self.authenticate(self.owner)
@@ -611,4 +650,212 @@ class PharmacyApprovalConcurrencyTests(TransactionTestCase):
         self.assertIn(
             self.pending_pharmacy.status,
             ["approved", "rejected"]
+        )
+
+
+class PharmacyAuditLogAPITests(TestCase):
+
+    def setUp(self):
+
+        self.client = APIClient()
+
+        self.platform_admin = User.objects.create_user(
+            username="audit_platform_admin",
+            password="TestPass123!",
+            role="platform_admin",
+            pharmacy=None,
+        )
+
+        self.owner = User.objects.create_user(
+            username="audit_owner",
+            password="TestPass123!",
+            role="pharmacy_owner",
+            pharmacy=None,
+        )
+
+        self.manager = User.objects.create_user(
+            username="audit_manager",
+            password="TestPass123!",
+            role="manager",
+            pharmacy=None,
+        )
+
+        self.pending_pharmacy = Pharmacy.objects.create(
+            name="Audit Pending Pharmacy",
+            owner_name="Audit Owner",
+            email="audit_pending@example.com",
+            phone="01712345678",
+            address="Dhaka",
+            status="pending",
+            is_verified=False,
+        )
+
+        self.approved_pharmacy = Pharmacy.objects.create(
+            name="Audit Approved Pharmacy",
+            owner_name="Approved Owner",
+            email="audit_approved@example.com",
+            phone="01812345678",
+            address="Dhaka",
+            status="approved",
+            is_verified=True,
+        )
+
+        self.audit_url = reverse("pharmacy-audit-log-list")
+
+    def authenticate(self, user):
+
+        self.client.force_authenticate(user=user)
+
+    def test_approve_creates_audit_log(self):
+
+        self.authenticate(self.platform_admin)
+
+        response = self.client.post(
+            reverse(
+                "pharmacy-approve",
+                kwargs={"pk": self.pending_pharmacy.pk}
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        log = PharmacyAuditLog.objects.get(
+            pharmacy=self.pending_pharmacy
+        )
+
+        self.assertEqual(log.actor, self.platform_admin)
+        self.assertEqual(log.action, "approve")
+        self.assertEqual(log.old_status, "pending")
+        self.assertEqual(log.new_status, "approved")
+
+    def test_reject_creates_audit_log(self):
+
+        self.authenticate(self.platform_admin)
+
+        response = self.client.post(
+            reverse(
+                "pharmacy-reject",
+                kwargs={"pk": self.pending_pharmacy.pk}
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        log = PharmacyAuditLog.objects.get(
+            pharmacy=self.pending_pharmacy
+        )
+
+        self.assertEqual(log.action, "reject")
+        self.assertEqual(log.old_status, "pending")
+        self.assertEqual(log.new_status, "rejected")
+
+    def test_suspend_creates_audit_log(self):
+
+        self.authenticate(self.platform_admin)
+
+        response = self.client.post(
+            reverse(
+                "pharmacy-suspend",
+                kwargs={"pk": self.approved_pharmacy.pk}
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        log = PharmacyAuditLog.objects.get(
+            pharmacy=self.approved_pharmacy
+        )
+
+        self.assertEqual(log.action, "suspend")
+        self.assertEqual(log.old_status, "approved")
+        self.assertEqual(log.new_status, "suspended")
+
+    def test_reactivate_creates_audit_log(self):
+
+        self.authenticate(self.platform_admin)
+
+        self.approved_pharmacy.status = "suspended"
+        self.approved_pharmacy.save(update_fields=["status"])
+
+        response = self.client.post(
+            reverse(
+                "pharmacy-reactivate",
+                kwargs={"pk": self.approved_pharmacy.pk}
+            )
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        log = PharmacyAuditLog.objects.get(
+            pharmacy=self.approved_pharmacy
+        )
+
+        self.assertEqual(log.actor, self.platform_admin)
+        self.assertEqual(log.action, "reactivate")
+        self.assertEqual(log.old_status, "suspended")
+        self.assertEqual(log.new_status, "approved")
+
+    def test_invalid_transition_does_not_create_audit_log(self):
+
+        self.authenticate(self.platform_admin)
+
+        response = self.client.post(
+            reverse(
+                "pharmacy-approve",
+                kwargs={"pk": self.approved_pharmacy.pk}
+            )
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(
+            PharmacyAuditLog.objects.count(),
+            0
+        )
+
+    def test_platform_admin_can_view_audit_logs(self):
+
+        self.authenticate(self.platform_admin)
+
+        response = self.client.get(self.audit_url)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_owner_cannot_view_audit_logs(self):
+
+        self.authenticate(self.owner)
+
+        response = self.client.get(self.audit_url)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_manager_cannot_view_audit_logs(self):
+
+        self.authenticate(self.manager)
+
+        response = self.client.get(self.audit_url)
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_unauthenticated_user_cannot_view_audit_logs(self):
+
+        response = self.client.get(self.audit_url)
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_audit_logs_cannot_be_created_through_api(self):
+
+        self.authenticate(self.platform_admin)
+
+        response = self.client.post(
+            self.audit_url,
+            {},
+            format="json"
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        self.assertEqual(
+            PharmacyAuditLog.objects.count(),
+            0
         )
